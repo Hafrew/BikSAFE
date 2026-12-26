@@ -171,6 +171,7 @@ export class VehicleDetector {
     this.inferenceCounters = { started: 0, published: 0, expired: 0, failed: 0, discardedSession: 0, nonAdvancing: 0 };
     this.trackingTimestampOrigin = null;
     this.trackingObservedAt = null;
+    this.trackingSampledAt = null;
     this.inferenceInFlight = false;
     this.nextInferenceAt = 0;
     this.avgInferenceMs = INFERENCE.startingIntervalMs;
@@ -546,6 +547,7 @@ export class VehicleDetector {
     this.lastQualitySampleAt = -Infinity;
     this.trackingTimestampOrigin = null;
     this.trackingObservedAt = null;
+    this.trackingSampledAt = null;
     this.consecutiveInferenceErrors = 0;
     this.lastInferenceCompletedAt = 0;
     this.inferenceFps = 0;
@@ -721,17 +723,22 @@ export class VehicleDetector {
         return;
       }
       if (this.trackingTimestampOrigin !== observation.timestampOrigin) {
-        // Mixing capture and sampling timestamps would fabricate range velocity.
-        this.tracks = [];
+        this.rebaseTracks(sourceFrameAt, startedAt);
       }
       this.trackingTimestampOrigin = observation.timestampOrigin;
       this.trackingObservedAt = sourceFrameAt;
+      this.trackingSampledAt = startedAt;
       const tracked = rankThreats(
         this.trackDetections(normalized, sourceFrameAt),
       ).slice(0, DETECTION_LIMIT);
 
-      const primary = tracked[0] ?? null;
-      const zone = primary?.zone ?? "CLEAR";
+      const confirmed = tracked.filter((track) => track.hits >= TRACKING.minAlertHits);
+      const primary = confirmed[0] ?? null;
+      const zone = confirmed.reduce(
+        (highest, track) =>
+          getZoneSeverity(track.zone) > getZoneSeverity(highest) ? track.zone : highest,
+        "CLEAR",
+      );
       const completedAt = performance.now();
       const latencyMs = Math.round(completedAt - startedAt);
       const observationAgeMs = Math.max(0, completedAt - sourceFrameAt);
@@ -747,7 +754,9 @@ export class VehicleDetector {
 
       this.snapshot = {
         zone,
-        vehicles: tracked.slice(0, 5),
+        // Unconfirmed vehicles are drawn, but never in an alert colour.
+        vehicles: tracked.slice(0, 5).map((track) =>
+          track.hits >= TRACKING.minAlertHits ? track : { ...track, zone: "FAR" }),
         primary,
         count: tracked.length,
         risk: primary?.risk ?? 0,
@@ -856,6 +865,24 @@ export class VehicleDetector {
     return normalizeAndFilterPredictions(predictions, input);
   }
 
+  // Browsers can switch between capture and sampling timestamps from one frame to
+  // the next. Subtracting one from the other would invent vehicle speed, so move
+  // track history onto the new clock using elapsed time between samples, which is
+  // always measured on the same clock. Vehicles keep their identity throughout.
+  rebaseTracks(observedAt, sampledAt) {
+    if (this.trackingObservedAt === null || this.trackingSampledAt === null) {
+      this.tracks = [];
+      return;
+    }
+    const elapsed = sampledAt - this.trackingSampledAt;
+    const shift = observedAt - elapsed - this.trackingObservedAt;
+    for (const track of this.tracks) {
+      for (const key of ["seenAt", "motionAt", "distanceUpdatedAt", "pendingZoneSince"]) {
+        if (Number.isFinite(track[key])) track[key] += shift;
+      }
+    }
+  }
+
   trackDetections(detections, now) {
     const activeTracks = this.tracks.filter(
       (track) => now - track.seenAt <= TRACKING.trackTtlMs,
@@ -920,7 +947,7 @@ export class VehicleDetector {
     const retainedTracks = activeTracks
       .filter(
         (track) =>
-          !usedTrackIds.has(track.id) && now - track.seenAt <= TRACKING.holdTtlMs,
+          !usedTrackIds.has(track.id),
       )
       .map((track) => ({
         ...track,
@@ -932,7 +959,11 @@ export class VehicleDetector {
 
     this.tracks = [...updatedTracks, ...retainedTracks];
 
-    return this.tracks.map((track) => this.computeMetrics(track, now));
+    // Tracks past the hold time are remembered so a returning vehicle keeps its
+    // history, but they are not shown and cannot alert.
+    return this.tracks
+      .filter((track) => now - track.seenAt <= TRACKING.holdTtlMs)
+      .map((track) => this.computeMetrics(track, now));
   }
 
   getFallbackRisk(track, frameWidth, frameHeight) {

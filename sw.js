@@ -1,4 +1,4 @@
-const CACHE_VERSION = "biksafe-v16-camera-always-visible";
+const CACHE_VERSION = "biksafe-v17-full-screen-signal";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -26,6 +26,7 @@ const APP_SHELL = [
   "./src/reliability.js",
   "./src/settings-panel.js",
   "./src/scene-quality.js",
+  "./src/signal.js",
   "./src/threat.js",
   "./src/tracking.js",
   "./src/ui.js",

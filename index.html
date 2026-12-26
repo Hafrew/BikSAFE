@@ -17,7 +17,7 @@
   <link rel="dns-prefetch" href="https://storage.googleapis.com" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
-<body data-zone="clear" data-view="vision">
+<body data-zone="clear" data-view="vision" data-signal="blind">
   <div id="loading" class="screen screen--loading">
     <h1 class="setup-brand">BikSAFE</h1>
     <div class="setup-illustration" aria-hidden="true">
@@ -85,6 +85,7 @@
   <video id="video" autoplay playsinline muted></video>
   <canvas id="overlay"></canvas>
 
+  <div class="signal-layer" aria-hidden="true"></div>
   <div class="glow-layer" id="alert-glow"></div>
   <div class="grid-layer"></div>
   <div class="scanline-layer"></div>
@@ -130,6 +131,7 @@
     <div class="radar-lane__track"><div id="radar-markers"></div></div>
     <span class="radar-lane__bike">0</span>
   </aside>
+  <p class="signal-title" id="signal-title" role="status"></p>
   <p class="paused-notice" id="paused-notice" role="status" hidden>Detection and alerts paused. Camera stays on.</p>
   <nav class="ride-dock" aria-label="Ride controls">
     <button id="sound-button" class="dock-button" type="button" aria-pressed="true"><span aria-hidden="true">♪</span><span>Sound <strong id="sound-button-value">On</strong></span></button>
@@ -294,7 +296,7 @@
     <p class="help-intro">Make adjustments while stationary. Detection and alerts continue while Help is open during a ride.</p>
     <section><h2>Start a ride</h2><p>Mount your phone securely and point the camera toward the traffic you want to watch. Choose Ahead or Behind, then Start ride and allow camera access.</p></section>
     <section><h2>Change watch direction</h2><p>Open Menu during a ride and choose Front or Rear. Check that the camera is aimed correctly after switching.</p></section>
-    <section><h2>Border glow and distance meter</h2><p>The border changes from lime to yellow to red as the warning level increases. The right-side scale shows estimated vehicle distances, with closer vehicles nearer the bottom. No marker does not mean the road is clear. Distances are approximate.</p></section>
+    <section><h2>Screen colour and distance meter</h2><p>The whole screen turns yellow when a vehicle is within your warning distance and red when it is close. It goes dark and says Not watching when detection has stopped. With no colour, BikSAFE is watching and has no warning. The right-side scale shows estimated vehicle distances, with closer vehicles nearer the bottom. No marker does not mean the road is clear. Distances are approximate.</p></section>
     <section><h2>Sound and camera</h2><p>The live camera view stays visible during a ride. Sound controls audio alerts. Vibration support depends on your browser and device. Use End ride to stop the camera.</p></section>
     <section><h2>Pause or end</h2><p>Pause stops detection and new alerts but leaves the camera on. Resume restarts detection. Menu → End ride stops the camera and detection and returns to the home screen. Export any timing recording before ending; it is not saved automatically.</p></section>
     <section><h2>Settings and diagnostics</h2><p>Detection settings on the home screen select the model for the next ride. Experimental models are unvalidated on iPhone. During a ride, Menu provides distance-zone tuning, Diagnostics, and timing exports.</p></section>

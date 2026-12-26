@@ -1,4 +1,5 @@
 import { CAMERA_MODES, ZONE_STYLES } from "./config.js";
+import { getScreenSignal } from "./signal.js";
 
 const BLOCKING_HEALTH_STATES = new Set(["RECOVERING", "UNSAFE"]);
 
@@ -53,6 +54,7 @@ export class HudController {
       settingsButton: document.getElementById("settings-button"),
       radarLane: document.getElementById("radar-lane"),
       radarMarkers: document.getElementById("radar-markers"),
+      signalTitle: document.getElementById("signal-title"),
     };
   }
 
@@ -122,6 +124,7 @@ export class HudController {
     document.getElementById("pause-label").textContent = paused ? "Resume" : "Pause";
     document.getElementById("pause-symbol").textContent = paused ? "▶" : "Ⅱ";
     document.getElementById("paused-notice").hidden = !paused;
+    this.setSignal(getScreenSignal({ paused }));
     if (paused) {
       this.radarSignature = null;
       this.refs.radarMarkers.replaceChildren();
@@ -159,9 +162,18 @@ export class HudController {
     document.body.classList.toggle("diagnostics-open", open);
   }
 
-  update(snapshot, { health }) {
+  setSignal(signal) {
+    if (document.body.dataset.signal !== signal.state) document.body.dataset.signal = signal.state;
+    // Rewriting unchanged text would make screen readers repeat it.
+    if (this.refs.signalTitle.textContent !== signal.title) {
+      this.refs.signalTitle.textContent = signal.title;
+    }
+  }
+
+  update(snapshot, { health, mode }) {
     const blocked = Boolean(health && BLOCKING_HEALTH_STATES.has(health.state));
-    const zone = blocked ? (health.state === "UNSAFE" ? "close" : "medium") : snapshot.zone.toLowerCase();
+    const zone = blocked ? "blocked" : snapshot.zone.toLowerCase();
+    this.setSignal(getScreenSignal({ snapshot, health, mode }));
     document.body.dataset.zone = zone;
     document.documentElement.style.setProperty("--zone-color",
       (ZONE_STYLES[zone.toUpperCase()] ?? ZONE_STYLES.CLEAR).color);

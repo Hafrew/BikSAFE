@@ -87,8 +87,14 @@ export const INFERENCE = {
 };
 
 export const FRESHNESS = {
-  degradedFrameAgeMs: 250,
+  // Slower than this is reported, but vehicle alerts keep running.
+  degradedFrameAgeMs: 350,
+  slowRecoveryMs: 2000,
+  // A result already older than this when inference finishes is discarded.
   unsafeFrameAgeMs: 500,
+  // A published result ages until the next one arrives. This allows one full
+  // inference at the limit above before alerts are declared unavailable.
+  expiredFrameAgeMs: 1000,
   firstInferenceGraceMs: 2200,
 };
 
@@ -100,8 +106,10 @@ export const TRACKING = {
   sizeRatioGate: 0.38,
   velocitySmoothingAlpha: 0.38,
   predictionMaxDtSeconds: 0.7,
-  trackTtlMs: 480,
-  holdTtlMs: 220,
+  trackTtlMs: 900,
+  holdTtlMs: 450,
+  // A vehicle must be detected this many times before it can raise an alert.
+  minAlertHits: 2,
   retainedScoreDecay: 0.985,
   minAreaRatio: 0.00025,
   minShortSidePx: 10,

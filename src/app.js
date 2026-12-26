@@ -17,6 +17,7 @@ import { SettingsPanelController } from "./settings-panel.js";
 import { HudController } from "./ui.js";
 import { WAKE_LOCK_STATES, WakeLockController } from "./wake-lock.js";
 import { RuntimeDiagnostics } from "./runtime-diagnostics.js";
+import { getScreenSignal } from "./signal.js";
 
 const CAMERA_RECOVERY_STATES = new Set(["muted", "stale", "ended", "failed"]);
 const BLOCKING_HEALTH_STATES = new Set([
@@ -25,6 +26,7 @@ const BLOCKING_HEALTH_STATES = new Set([
 ]);
 const MAX_CAMERA_RECOVERY_ATTEMPTS = 5;
 const CAMERA_STABILITY_PROBATION_MS = 2000;
+const RUNTIME_FAULT_CLEAR_MS = 3000;
 const MODEL_CHOICE_STORAGE_KEY = "biksafe:model-choice";
 const SAFETY_ACK_STORAGE_KEY = "biksafe:safety-ack-v1";
 
@@ -151,6 +153,8 @@ class BikSAFEApp {
     this.lastRenderedSequence = -1;
     this.lastRenderedHealthAt = -1;
     this.lastRenderedFps = -1;
+    this.lastSlowAt = -Infinity;
+    this.runtimeFaultAt = null;
   }
 
   bindEvents() {
@@ -295,10 +299,10 @@ class BikSAFEApp {
 
     document.addEventListener(
       "pointerdown",
-      async () => {
-        await this.feedback.prime();
+      () => {
+        // Any touch can restore sound after a call or another app interrupts it.
+        if (this.feedback.audioCtx?.state !== "running") void this.feedback.prime();
       },
-      { once: true },
     );
 
     document.addEventListener("keydown", (event) => {
@@ -327,6 +331,7 @@ class BikSAFEApp {
         });
       } else {
         this.health.clear("lifecycle.hidden");
+        if (this.feedback.audioCtx) void this.feedback.prime();
         if (this.running && !this.paused && this.camera.isLive()) {
           this.detector.start();
         }
@@ -704,6 +709,7 @@ class BikSAFEApp {
   }
 
   reportRuntimeFault(error) {
+    this.runtimeFaultAt = performance.now();
     this.health.report("runtime.fault", {
       state: HEALTH_STATES.UNSAFE,
       title: "Runtime fault",
@@ -772,6 +778,19 @@ class BikSAFEApp {
       return;
     }
 
+    if (!snapshot.updatedAt || !snapshot.sourceFrameAt) {
+      const overdue = now - this.startedAt > FRESHNESS.firstInferenceGraceMs;
+      this.health.report("detector.stale", {
+        state: overdue ? HEALTH_STATES.UNSAFE : HEALTH_STATES.RECOVERING,
+        title: overdue ? "Detector stale" : "Starting detection",
+        detail: overdue
+          ? "Detector has not produced a live result."
+          : "Waiting for the first camera result.",
+        subsystem: "detector",
+      });
+      return;
+    }
+
     if (snapshot.stale) {
       this.health.report("detector.stale", {
         state: HEALTH_STATES.RECOVERING,
@@ -779,18 +798,6 @@ class BikSAFEApp {
         detail: "Waiting for a fresh vehicle observation.",
         subsystem: "detector",
       });
-      return;
-    }
-
-    if (!snapshot.updatedAt || !snapshot.sourceFrameAt) {
-      if (now - this.startedAt > FRESHNESS.firstInferenceGraceMs) {
-        this.health.report("detector.stale", {
-          state: HEALTH_STATES.UNSAFE,
-          title: "Detector stale",
-          detail: "Detector has not produced a live result.",
-          subsystem: "detector",
-        });
-      }
       return;
     }
 
@@ -806,27 +813,36 @@ class BikSAFEApp {
     }
 
     const observationAgeMs = Math.max(0, now - snapshot.sourceFrameAt);
-    if (observationAgeMs > FRESHNESS.unsafeFrameAgeMs) {
+    if (observationAgeMs > FRESHNESS.expiredFrameAgeMs) {
       this.health.report("detector.stale", {
         state: HEALTH_STATES.UNSAFE,
         title: "Detector observation expired",
-        detail: `Latest trusted frame exceeded the ${FRESHNESS.unsafeFrameAgeMs} ms observation-age limit.`,
-        subsystem: "detector",
-      });
-      return;
-    }
-
-    if (observationAgeMs > FRESHNESS.degradedFrameAgeMs) {
-      this.health.report("detector.stale", {
-        state: HEALTH_STATES.RECOVERING,
-        title: "Detector catching up",
-        detail: `Latest trusted frame exceeded the ${FRESHNESS.degradedFrameAgeMs} ms observation-age limit.`,
+        detail: `Latest trusted frame exceeded the ${FRESHNESS.expiredFrameAgeMs} ms observation-age limit.`,
         subsystem: "detector",
       });
       return;
     }
 
     this.health.clear("detector.stale");
+
+    // Results keep arriving, so whatever threw is no longer stopping detection.
+    if (this.runtimeFaultAt !== null && now - this.runtimeFaultAt > RUNTIME_FAULT_CLEAR_MS) {
+      this.runtimeFaultAt = null;
+      this.health.clear("runtime.fault");
+    }
+
+    // Slow detection is a warning, not a reason to silence vehicle alerts.
+    if (observationAgeMs > FRESHNESS.degradedFrameAgeMs) {
+      this.lastSlowAt = now;
+      this.health.report("detector.slow", {
+        state: HEALTH_STATES.DEGRADED,
+        title: "Detection is slow",
+        detail: "Alerts still work, but may come later than usual.",
+        subsystem: "detector",
+      });
+    } else if (now - this.lastSlowAt > FRESHNESS.slowRecoveryMs) {
+      this.health.clear("detector.slow");
+    }
 
     if (snapshot.sceneQuality?.state === "UNUSABLE") {
       this.health.report("perception.quality", {
@@ -904,15 +920,19 @@ class BikSAFEApp {
   }
 
   loop = () => {
-    if (!this.running) {
-      return;
+    if (!this.running) return;
+    try {
+      if (!this.paused) this.step();
+    } catch (error) {
+      // Keep looping: a stopped loop would freeze the last alert on screen.
+      this.reportRuntimeFault(error);
+      this.ui.setSignal(getScreenSignal({ health: this.health.getSnapshot() }));
+      this.lastRenderedHealthAt = -1;
     }
+    window.requestAnimationFrame(this.loop);
+  };
 
-    if (this.paused) {
-      window.requestAnimationFrame(this.loop);
-      return;
-    }
-
+  step() {
     const now = performance.now();
     const snapshot = this.detector.tick(now);
     this.checkRuntimeHealth(now, snapshot);
@@ -944,7 +964,9 @@ class BikSAFEApp {
 
     const renderMs = performance.now() - renderStartedAt;
     const feedbackStartedAt = performance.now();
-    if (BLOCKING_HEALTH_STATES.has(health.state)) {
+    if (getScreenSignal({ snapshot, health }).key === "starting") {
+      this.feedback.clearSystemFault();
+    } else if (BLOCKING_HEALTH_STATES.has(health.state)) {
       this.feedback.handleSystemFault();
     } else {
       this.feedback.clearSystemFault();
@@ -960,9 +982,7 @@ class BikSAFEApp {
         mode: this.mode,
       });
     }
-
-    window.requestAnimationFrame(this.loop);
-  };
+  }
 
   async init() {
     registerOfflineCache();
@@ -983,14 +1003,7 @@ class BikSAFEApp {
       this.feedback.hapticsEnabled,
       this.feedback.supportsHaptics,
     );
-    if (!this.feedback.supportsHaptics) {
-      this.health.report("feedback.haptics", {
-        state: HEALTH_STATES.DEGRADED,
-        title: "Haptic alert unavailable",
-        detail: "This browser or device does not support vibration alerts.",
-        subsystem: "feedback",
-      });
-    }
+    // The Menu already shows Haptic N/A. A permanent banner would hide real faults.
     this.ui.setSettingsOpen(false);
     this.ui.setDiagnosticsOpen(false);
     this.setControlsOpen(false);

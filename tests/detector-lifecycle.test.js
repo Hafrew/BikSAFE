@@ -267,8 +267,40 @@ test("a change of timestamp origin cannot manufacture motion from earlier timing
   h.detector.notifyFrame({ ...h.frame(2), observedAt: 1080, timestampOrigin: "capture-metadata" });
   h.calls[1].resolve([CAR]);
   await settle();
-  assert.notEqual(h.detector.tracks[0].id, firstId);
-  assert.equal(h.detector.tracks[0].hits, 1);
+  assert.equal(h.detector.tracks[0].id, firstId);
+  assert.equal(h.detector.tracks[0].hits, 2);
+  assert.ok(Math.abs(h.detector.tracks[0].distanceVelocityMps) < 0.01);
+});
+
+test("alternating timestamp origins keep one steady alert and a sane approach speed", async (t) => {
+  const h = setup(t);
+  const focal = 1280 / (2 * Math.tan((67 * Math.PI) / 360));
+  h.detector.start();
+  const ids = new Set();
+  // The detector shrinks the 1280 px frame to 640 px before inference.
+  const toModelInput = (box) => box.map((value) => value / 2);
+  const zones = [];
+  for (let i = 0; i < 30; i += 1) {
+    h.clock.now = 1000 + i * 110;
+    const captured = i % 2 === 0;
+    const observedAt = captured ? h.clock.now - 60 : h.clock.now;
+    const distance = 40 - (10 * (observedAt - 1000)) / 1000;
+    h.detector.notifyFrame({
+      ...h.frame(i + 1), observedAt,
+      timestampOrigin: captured ? "capture-metadata" : "video-sample",
+    });
+    const width = (1.82 * focal) / distance;
+    const height = (1.47 * focal) / distance;
+    h.calls[i].resolve([{ class: "car", score: 0.9, bbox: toModelInput([640 - width / 2, 360 - height / 2, width, height]) }]);
+    await settle();
+    ids.add(h.detector.tracks[0].id);
+    zones.push(h.detector.snapshot.zone);
+  }
+  assert.equal(ids.size, 1);
+  assert.equal(zones.slice(1).includes("CLEAR"), false);
+  const speed = h.detector.tracks[0].closingSpeedMps;
+  assert.ok(speed > 6 && speed < 14, `closing speed ${speed}`);
+  assert.equal(zones.at(-1), "CLOSE");
 });
 
 test("a non-advancing observation timestamp cannot count as another confirmed observation", async (t) => {
@@ -430,4 +462,33 @@ test("failed main-thread recovery remains unavailable and never retries the dead
   assert.equal(h.mainCalls.length, 0);
   assert.equal(h.worker.messages.length, workerRequests);
   assert.ok(h.statuses.some((status) => status.state === "unsafe"));
+});
+
+test("one detection cannot raise an alert, but a second one does", async (t) => {
+  const h = setup(t);
+  const nearCar = { class: "car", score: 0.9, bbox: [400, 200, 400, 320] };
+  h.detector.start();
+  h.detector.notifyFrame(h.frame(1));
+  h.calls[0].resolve([nearCar]);
+  await settle();
+  assert.equal(h.detector.snapshot.zone, "CLEAR");
+  assert.equal(h.detector.snapshot.primary, null);
+  assert.equal(h.detector.snapshot.vehicles[0].zone, "FAR");
+  h.clock.now = 1120;
+  h.detector.notifyFrame(h.frame(2));
+  h.calls[1].resolve([nearCar]);
+  await settle();
+  assert.equal(h.detector.snapshot.zone, "CLOSE");
+  assert.equal(h.detector.snapshot.primary.label, "Car");
+});
+
+test("a vehicle missed briefly keeps its history and is hidden while missing", (t) => {
+  const h = setup(t);
+  for (let i = 0; i < 4; i += 1) h.detector.trackDetections([{ ...CAR, label: "Car" }], 1000 + i * 100);
+  const { id } = h.detector.tracks[0];
+  assert.equal(h.detector.trackDetections([], 1700).length, 1);
+  assert.equal(h.detector.trackDetections([], 1900).length, 0);
+  const [returned] = h.detector.trackDetections([{ ...CAR, label: "Car" }], 2000);
+  assert.equal(returned.id, id);
+  assert.equal(returned.hits, 5);
 });

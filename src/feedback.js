@@ -40,8 +40,13 @@ export class FeedbackController {
         this.audioCtx = new AudioContextCtor();
       }
 
-      if (this.audioCtx.state === "suspended") {
+      // Safari reports "interrupted" after a call, Siri or another app's audio.
+      if (this.audioCtx.state !== "running") {
         await this.audioCtx.resume();
+      }
+      if (this.audioCtx.state !== "running") {
+        this.reportInterrupted();
+        return false;
       }
 
       this.emitStatus("audio-ready", "ready", "Audio alerts ready.");
@@ -81,6 +86,13 @@ export class FeedbackController {
     const zoneChanged = zone !== this.lastZone;
     const upwardEscalation = getSeverity(zone) > getSeverity(this.lastZone);
     const interval = FEEDBACK_INTERVALS[zone] ?? 2000;
+
+    // A distant vehicle gets one quiet tone when it first appears. Repeating it
+    // for every car in view trains riders to ignore the sound.
+    if (zone === "FAR" && (!upwardEscalation || now - this.lastAlertAt < interval)) {
+      this.lastZone = zone;
+      return;
+    }
 
     if (!zoneChanged && now - this.lastAlertAt < interval) {
       return;
@@ -136,6 +148,12 @@ export class FeedbackController {
       return;
     }
 
+    if (this.audioCtx.state !== "running") {
+      this.reportInterrupted();
+      void this.prime();
+      return;
+    }
+
     try {
       const oscillator = this.audioCtx.createOscillator();
       const gain = this.audioCtx.createGain();
@@ -158,6 +176,14 @@ export class FeedbackController {
         error,
       );
     }
+  }
+
+  reportInterrupted() {
+    this.emitStatus(
+      "audio-interrupted",
+      "degraded",
+      "Sound was interrupted. Tap the screen to turn alerts back on.",
+    );
   }
 
   vibrate(zone, now, { force = false } = {}) {

@@ -105,6 +105,11 @@ export class OverlayRenderer {
     const lineWidth = isPrimary || urgent ? 3.4 : 1.8;
 
     this.ctx.save();
+    // Dark edge keeps the box visible on the full-screen alert colours.
+    this.ctx.strokeStyle = "#10110e";
+    this.ctx.lineWidth = lineWidth + 5;
+    roundRectPath(this.ctx, clippedX, clippedY, width, height, 16);
+    this.ctx.stroke();
     this.ctx.strokeStyle = style.boxColor;
     this.ctx.lineWidth = lineWidth;
     this.ctx.shadowColor = style.boxColor;
@@ -158,6 +163,11 @@ export class OverlayRenderer {
     this.ctx.fill();
 
     this.ctx.fillStyle = "#07141a";
+    if (this.canvas.classList.contains("mirrored")) {
+      // Rear mode flips the whole canvas in CSS; flip the text back.
+      this.ctx.translate(cardX * 2 + cardWidth, 0);
+      this.ctx.scale(-1, 1);
+    }
     this.ctx.fillText(label, cardX + 9, cardY + 15.5);
   }
 

@@ -1,16 +1,18 @@
 import { VEHICLE_DIMENSIONS_METERS } from "./config.js";
 
+const EDGE_MARGIN_RATIO = 0.01;
+
 export function getCameraFocalLengths(
   frameWidth,
   frameHeight,
   horizontalFovDegrees,
 ) {
   const horizontalFovRadians = (horizontalFovDegrees * Math.PI) / 180;
-  const focalLengthX = frameWidth / (2 * Math.tan(horizontalFovRadians / 2));
-  const verticalFovRadians =
-    2 * Math.atan((frameHeight / frameWidth) * Math.tan(horizontalFovRadians / 2));
-  const focalLengthY = frameHeight / (2 * Math.tan(verticalFovRadians / 2));
-  return { focalLengthX, focalLengthY };
+  // The configured FOV describes the sensor's long side. Holding the phone in
+  // portrait puts that side vertically; it does not change the lens.
+  const focalLength =
+    Math.max(frameWidth, frameHeight) / (2 * Math.tan(horizontalFovRadians / 2));
+  return { focalLengthX: focalLength, focalLengthY: focalLength };
 }
 
 export function estimateRangeFromBox({
@@ -34,6 +36,15 @@ export function estimateRangeFromBox({
   const boxHeight = Math.max(bbox[3], 1);
   const widthEstimate = (dimensions.width * fx) / boxWidth;
   const heightEstimate = (dimensions.height * fy) / boxHeight;
+
+  // A box cut off by the frame edge is smaller than the vehicle, which would
+  // read as farther away. Use whichever dimension gives the nearer distance.
+  const marginX = frameWidth * EDGE_MARGIN_RATIO;
+  const marginY = frameHeight * EDGE_MARGIN_RATIO;
+  const widthCut = bbox[0] <= marginX || bbox[0] + bbox[2] >= frameWidth - marginX;
+  const heightCut = bbox[1] <= marginY || bbox[1] + bbox[3] >= frameHeight - marginY;
+  if (widthCut || heightCut) return Math.min(widthEstimate, heightEstimate);
+
   const widthWeight = className === "car" || className === "truck" || className === "bus"
     ? 0.65
     : 0.45;
